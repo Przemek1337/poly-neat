@@ -13,6 +13,7 @@ from gpu_sweep.dataset_catalog import (
     DATASET_SPECS,
     load_features_and_labels,
     load_tabular_dataset,
+    stratified_group_train_test_positions,
     stratified_train_test_positions,
 )
 
@@ -113,6 +114,30 @@ def test_stratified_positions_keep_every_class_in_both_halves() -> None:
     assert set(labels[train_positions]) == {0, 1}
     assert set(labels[test_positions]) == {0, 1}
     assert sorted([*train_positions, *test_positions]) == list(range(56))
+
+
+def test_stratified_group_positions_keep_every_subject_on_one_side() -> None:
+    groups = np.repeat([f"S{index:02d}" for index in range(30)], 6)
+    labels = np.repeat([1] * 22 + [0] * 8, 6).astype(np.int64)
+
+    train_positions, test_positions = stratified_group_train_test_positions(
+        labels, groups, train_fraction=0.66, random_seed=0
+    )
+
+    assert set(groups[train_positions]).isdisjoint(groups[test_positions])
+    assert sorted([*train_positions, *test_positions]) == list(range(180))
+    assert len(set(groups[train_positions][labels[train_positions] == 1])) == 15
+    assert len(set(groups[train_positions][labels[train_positions] == 0])) == 5
+
+
+def test_stratified_group_positions_reject_a_subject_with_two_classes() -> None:
+    groups = np.array(["a", "a", "b", "b"])
+    labels = np.array([0, 1, 0, 0], dtype=np.int64)
+
+    with pytest.raises(ValueError, match="several classes"):
+        stratified_group_train_test_positions(
+            labels, groups, train_fraction=0.5, random_seed=0
+        )
 
 
 def test_load_tabular_dataset_returns_a_disjoint_standardized_split(

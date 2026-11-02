@@ -132,6 +132,14 @@ def build_argument_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--group-split",
+        action="store_true",
+        help=(
+            "split whole subjects instead of rows for datasets with several rows "
+            "per subject (currently parkinson_s); other datasets split as usual"
+        ),
+    )
+    parser.add_argument(
         "--device",
         choices=("cuda", "cpu"),
         default="cuda",
@@ -397,7 +405,9 @@ def split_seed_for_run(base_seed: int, run_index: int) -> int:
     return base_seed + SPLIT_SEED_OFFSET + run_index
 
 
-def write_split_record(dataset: object, split_seed: int, split_path: Path) -> None:
+def write_split_record(
+    dataset: object, split_seed: int, split_path: Path, *, group_split: bool = False
+) -> None:
     """Store a run's split positions and fitted scaling, once per (dataset, run).
 
     Every algorithm of a run sees the same split, so the first one to get here
@@ -409,6 +419,7 @@ def write_split_record(dataset: object, split_seed: int, split_path: Path) -> No
         {
             "dataset": dataset.dataset_key,
             "split_seed": split_seed,
+            "group_split": group_split,
             "train_positions": [int(position) for position in dataset.train_positions],
             "test_positions": [int(position) for position in dataset.test_positions],
             "feature_scaling": dataset.feature_scaling.to_serializable_dict(),
@@ -458,12 +469,16 @@ def run_single_run(
         DATASET_SPECS[dataset_key],
         train_fraction=arguments.train_fraction,
         random_seed=split_seed,
+        group_split=arguments.group_split,
     )
     # --result-path is <output>/runs/<name>.json; the other per-run artifacts
     # live beside the runs directory.
     output_directory = Path(arguments.result_path).parent.parent
     write_split_record(
-        dataset, split_seed, output_directory / "splits" / f"{dataset_key}__run{run_index}.json"
+        dataset,
+        split_seed,
+        output_directory / "splits" / f"{dataset_key}__run{run_index}.json",
+        group_split=arguments.group_split,
     )
     shape_fields = {
         "number_of_samples": dataset.number_of_samples,
@@ -587,6 +602,8 @@ def _child_process_command(
     ]
     if topology_directory is not None:
         command.extend(["--topology-dir", str(topology_directory)])
+    if arguments.group_split:
+        command.append("--group-split")
     return command
 
 
@@ -684,6 +701,7 @@ def update_sweep_meta(
             "timeout_seconds": arguments.timeout_seconds,
             "train_fraction": arguments.train_fraction,
             "seed": arguments.seed,
+            "group_split": arguments.group_split,
             "number_of_cells": len(cells),
             "number_of_runs": number_of_runs,
             "seeding_rule": (
@@ -695,6 +713,28 @@ def update_sweep_meta(
             "invocations": [invocation],
         }
     write_json_atomically(meta, meta_path)
+
+
+def check_resume_split_mode(meta_path: Path, group_split: bool) -> None:
+    """Refuse to resume a sweep under a different ``--group-split`` setting.
+
+    A resumed sweep skips the runs already recorded, so a mismatch would leave
+    row-wise and subject-wise splits silently mixed in one results directory.
+    Sweeps started before the flag existed have no ``group_split`` field and
+    count as row-wise.
+
+    Raises:
+        SystemExit: With code 1 when the setting differs from the original one.
+    """
+    if not meta_path.exists():
+        return
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    recorded_group_split = bool(meta.get("group_split", False))
+    if recorded_group_split != group_split:
+        raise SystemExit(
+            f"error: {meta_path.parent} was started with group_split={recorded_group_split}; "
+            f"resume it {'with' if recorded_group_split else 'without'} --group-split"
+        )
 
 
 def run_sweep(arguments: argparse.Namespace, cells: list[tuple[str, str]]) -> Path:
@@ -711,6 +751,7 @@ def run_sweep(arguments: argparse.Namespace, cells: list[tuple[str, str]]) -> Pa
     if arguments.resume is not None:
         output_directory = Path(arguments.resume)
         timestamp = output_directory.name
+        check_resume_split_mode(output_directory / "sweep_meta.json", arguments.group_split)
     else:
         timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         output_directory = Path("gpu_sweep_results") / timestamp

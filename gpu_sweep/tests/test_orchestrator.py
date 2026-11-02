@@ -223,6 +223,20 @@ def test_run_sweep_collects_child_records_and_survives_a_timeout(
     assert [entry["resume"] for entry in resumed_meta["invocations"]] == [False, True]
 
 
+def test_resume_refuses_a_different_group_split_setting(tmp_path: Path) -> None:
+    meta_path = tmp_path / "sweep_meta.json"
+    meta_path.write_text(json.dumps({"timestamp": "t"}), encoding="utf-8")
+
+    sweep_main.check_resume_split_mode(meta_path, group_split=False)
+    with pytest.raises(SystemExit, match="without --group-split"):
+        sweep_main.check_resume_split_mode(meta_path, group_split=True)
+
+    meta_path.write_text(json.dumps({"group_split": True}), encoding="utf-8")
+    sweep_main.check_resume_split_mode(meta_path, group_split=True)
+    with pytest.raises(SystemExit, match="with --group-split"):
+        sweep_main.check_resume_split_mode(meta_path, group_split=False)
+
+
 def test_split_seed_differs_per_run_and_stays_apart_from_the_evolution_seed() -> None:
     split_seeds = [sweep_main.split_seed_for_run(42, run_index) for run_index in range(15)]
 

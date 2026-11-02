@@ -27,6 +27,7 @@ re-scoring its stored networks.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,13 +36,14 @@ import numpy as np
 import torch
 
 from gpu_sweep.raw_parsing import (
+    MISSING_VALUE_MARKERS,
     FeatureScaling,
     download_file_if_missing,
     extract_zip_member_if_missing,
+    fit_feature_scaling,
     read_arff_data_rows,
     read_delimited_rows,
     read_matlab_v5_arrays,
-    fit_feature_scaling,
     rows_to_features_and_labels,
 )
 
@@ -74,6 +76,12 @@ class TabularDatasetSpec:
             Text-reader arguments; unused by the MATLAB reader.
         matlab_label_value_to_index: Maps the raw ``Y`` values of a MAT-file to
             class indices; unused by the text readers.
+        group_column_index: Column identifying the subject a row belongs to,
+            for datasets with several rows per subject; ``None`` when every row
+            is its own subject. Only used by ``--group-split``.
+        group_key_pattern: Regular expression whose first capture group
+            extracts the subject key from the group column (e.g. the subject
+            part of a per-recording name); the whole cell when ``None``.
     """
 
     dataset_key: str
@@ -92,6 +100,8 @@ class TabularDatasetSpec:
     missing_value_handling: str = "drop_row"
     matlab_label_value_to_index: dict[int, int] = field(default_factory=dict)
     archive_member: str | None = None
+    group_column_index: int | None = None
+    group_key_pattern: str | None = None
 
 
 @dataclass(frozen=True)
@@ -256,6 +266,9 @@ DATASET_SPECS: dict[str, TabularDatasetSpec] = {
         feature_column_indices=[*range(1, 17), *range(18, 24)],
         label_value_to_index={"0": 0, "1": 1},
         missing_value_handling="drop_row",
+        # ``name`` is phon_R01_S<subject>_<recording>; about six recordings per subject.
+        group_column_index=0,
+        group_key_pattern=r"^(.*)_\d+$",
     ),
     "spect": TabularDatasetSpec(
         dataset_key="spect",
@@ -451,6 +464,23 @@ def load_features_and_labels(
         )
         return torch.from_numpy(features), torch.from_numpy(labels)
 
+    rows = _read_text_rows(spec, dataset_directory)
+    features, labels = rows_to_features_and_labels(
+        rows,
+        label_column_index=spec.label_column_index,
+        feature_column_indices=spec.feature_column_indices,
+        label_value_to_index=spec.label_value_to_index,
+        categorical_value_maps=spec.categorical_value_maps or None,
+        missing_value_handling=spec.missing_value_handling,
+    )
+    return (
+        torch.from_numpy(features.astype(np.float32)),
+        torch.from_numpy(labels),
+    )
+
+
+def _read_text_rows(spec: TabularDatasetSpec, dataset_directory: Path) -> list[list[str]]:
+    """Download (once) and read every raw file of a text dataset, in order."""
     rows: list[list[str]] = []
     for file_name, source_url in spec.raw_files:
         data_path = download_file_if_missing(source_url, dataset_directory / file_name)
@@ -466,18 +496,82 @@ def load_features_and_labels(
                     skip_header_rows=spec.skip_header_rows,
                 )
             )
+    return rows
 
-    features, labels = rows_to_features_and_labels(
-        rows,
-        label_column_index=spec.label_column_index,
-        feature_column_indices=spec.feature_column_indices,
-        label_value_to_index=spec.label_value_to_index,
-        categorical_value_maps=spec.categorical_value_maps or None,
-        missing_value_handling=spec.missing_value_handling,
-    )
+
+def load_group_keys(spec: TabularDatasetSpec, *, cache_root: Path) -> np.ndarray:
+    """Subject key of every row, aligned with :func:`load_features_and_labels`.
+
+    Rows that ``drop_row`` discards (a missing marker in a non-categorical
+    feature column) are discarded here too, so position ``i`` of the result
+    belongs to row ``i`` of the feature matrix.
+
+    Raises:
+        ValueError: If the spec names no group column.
+    """
+    if spec.group_column_index is None:
+        raise ValueError(f"dataset {spec.dataset_key!r} has no group column")
+    rows = _read_text_rows(spec, cache_root / spec.dataset_key)
+    pattern = re.compile(spec.group_key_pattern) if spec.group_key_pattern else None
+    categorical_columns = set(spec.categorical_value_maps)
+    group_keys: list[str] = []
+    for row in rows:
+        if spec.missing_value_handling == "drop_row" and any(
+            row[column] in MISSING_VALUE_MARKERS
+            for column in spec.feature_column_indices
+            if column not in categorical_columns
+        ):
+            continue
+        cell = row[spec.group_column_index]
+        match = pattern.match(cell) if pattern is not None else None
+        group_keys.append(match.group(1) if match is not None else cell)
+    return np.array(group_keys)
+
+
+def stratified_group_train_test_positions(
+    labels: np.ndarray, groups: np.ndarray, *, train_fraction: float, random_seed: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Split whole subjects per class, so no subject has rows in both halves.
+
+    The subject-level counterpart of :func:`stratified_train_test_positions`:
+    within each class, the subjects (not the rows) are shuffled and
+    ``round(train_fraction * n_subjects)`` of them go to training. Every row of
+    a subject follows its subject.
+
+    Args:
+        labels: ``[n_samples]`` array of class indices.
+        groups: ``[n_samples]`` array of subject keys.
+        train_fraction: Share of each class's subjects assigned to training.
+        random_seed: Seed for the per-class shuffle.
+
+    Returns:
+        ``(train_positions, test_positions)`` as disjoint sorted int arrays
+        whose union covers every row.
+
+    Raises:
+        ValueError: If a subject has rows of more than one class.
+    """
+    subject_keys = np.unique(groups)
+    subject_labels: list[int] = []
+    for subject_key in subject_keys:
+        labels_of_subject = np.unique(labels[groups == subject_key])
+        if len(labels_of_subject) != 1:
+            raise ValueError(f"subject {subject_key!r} has rows of several classes")
+        subject_labels.append(int(labels_of_subject[0]))
+    subject_label_array = np.array(subject_labels)
+
+    split_rng = np.random.default_rng(random_seed)
+    train_subjects: list[str] = []
+    for class_index in np.unique(subject_label_array):
+        subjects_of_class = subject_keys[subject_label_array == class_index].copy()
+        split_rng.shuffle(subjects_of_class)
+        train_size = int(round(train_fraction * len(subjects_of_class)))
+        train_size = max(1, min(len(subjects_of_class) - 1, train_size))
+        train_subjects.extend(subjects_of_class[:train_size].tolist())
+    in_train = np.isin(groups, train_subjects)
     return (
-        torch.from_numpy(features.astype(np.float32)),
-        torch.from_numpy(labels),
+        np.flatnonzero(in_train).astype(np.int64),
+        np.flatnonzero(~in_train).astype(np.int64),
     )
 
 
@@ -522,27 +616,38 @@ def load_tabular_dataset(
     cache_root: Path = DEFAULT_CACHE_ROOT,
     train_fraction: float = 0.66,
     random_seed: int = 42,
+    group_split: bool = False,
 ) -> TabularDataset:
     """Load one dataset, cut it into a stratified train/test split, then scale it.
 
     The split depends only on the labels, ``train_fraction`` and
-    ``random_seed``. The scaling is fitted on the training rows and applied to
-    both halves.
+    ``random_seed`` (and the subject keys under ``group_split``). The scaling
+    is fitted on the training rows and applied to both halves.
 
     Args:
         spec: Catalog entry to load.
         cache_root: Raw file cache directory.
         train_fraction: Share of each class assigned to training.
         random_seed: Seed for the split.
+        group_split: Split whole subjects instead of rows for a dataset whose
+            spec names a group column; ignored for every other dataset.
 
     Returns:
         The assembled :class:`TabularDataset`, carrying the split positions and
         the fitted scaling.
     """
     features, labels = load_features_and_labels(spec, cache_root=cache_root)
-    train_positions, test_positions = stratified_train_test_positions(
-        labels.numpy(), train_fraction=train_fraction, random_seed=random_seed
-    )
+    if group_split and spec.group_column_index is not None:
+        train_positions, test_positions = stratified_group_train_test_positions(
+            labels.numpy(),
+            load_group_keys(spec, cache_root=cache_root),
+            train_fraction=train_fraction,
+            random_seed=random_seed,
+        )
+    else:
+        train_positions, test_positions = stratified_train_test_positions(
+            labels.numpy(), train_fraction=train_fraction, random_seed=random_seed
+        )
     raw_features = features.numpy()
     feature_scaling = fit_feature_scaling(raw_features[train_positions], spec.feature_scaling)
     return TabularDataset(
