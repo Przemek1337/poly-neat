@@ -1,10 +1,4 @@
-"""Reducing stored run records to per-cell aggregates and a Friedman matrix.
-
-Aggregation is deliberately a separate pass over files on disk rather than
-something the sweep accumulates in memory. Every number in ``aggregates.csv``
-can therefore be recomputed by hand from the JSON files in ``runs/``, which is
-the point: a mean nobody can check is a mean nobody should trust.
-"""
+"""Reducing stored run records to per-cell aggregates and a Friedman matrix."""
 
 from __future__ import annotations
 
@@ -69,15 +63,7 @@ AGGREGATE_FIELD_NAMES: tuple[str, ...] = (
 
 
 def write_json_atomically(payload: dict[str, object], json_path: Path) -> None:
-    """Write ``payload`` to ``json_path`` via a temporary file and one rename.
-
-    A run record is written by a child process that can be killed at any moment
-    - by the sweep's own timeout, by Ctrl-C, by the OOM killer. Writing in place
-    can leave a half-written file, and a single truncated record would make
-    every future ``--analyze`` of that directory raise ``JSONDecodeError``. The
-    rename is atomic on POSIX and on Windows via ``os.replace``, so a reader
-    sees either the old file or the complete new one.
-    """
+    """Write ``payload`` to ``json_path`` via a temporary file and one rename."""
     json_path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = json_path.with_suffix(json_path.suffix + ".tmp")
     temporary_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -86,10 +72,6 @@ def write_json_atomically(payload: dict[str, object], json_path: Path) -> None:
 
 def load_run_records(runs_directory: Path) -> list[dict[str, object]]:
     """Read every ``*.json`` run record in ``runs_directory``.
-
-    A record that will not parse is reported and skipped rather than allowed to
-    abort the load. The whole point of storing every run separately is that one
-    damaged file costs one run, not the entire sweep's analysis.
 
     Args:
         runs_directory: Directory the sweep wrote its per-run files into.
@@ -120,11 +102,6 @@ def summarize_values(values: list[float]) -> dict[str, float | None]:
     Args:
         values: Observations to summarise; may be empty.
 
-    Non-finite observations are dropped before summarising: a NaN passes an
-    ``is not None`` check and would otherwise flow into the Friedman matrix,
-    producing exactly the corrupted comparison the completeness rule exists to
-    prevent.
-
     Returns:
         A dict whose statistics are ``None`` when there is nothing to summarise.
         ``standard_deviation`` is the sample standard deviation (divisor
@@ -154,10 +131,6 @@ def summarize_values(values: list[float]) -> dict[str, float | None]:
 
 def aggregate_run_records(run_records: list[dict[str, object]]) -> list[dict[str, object]]:
     """Group runs by ``(dataset, algorithm)`` and summarise each group.
-
-    Only runs with ``status == "ok"`` feed the summaries; failures are counted
-    separately, so a cell whose mean rests on two of five runs is visibly
-    different from one resting on all five.
 
     Args:
         run_records: Records as stored by the sweep.
@@ -258,9 +231,6 @@ def build_metric_matrix(
             mean_by_cell.get((dataset_key, algorithm_name))
             for algorithm_name in algorithm_names
         ]
-        # ``is None`` alone is not enough: a NaN satisfies it and would be
-        # handed straight to the ranking, where every comparison against it is
-        # False and the resulting ranks are meaningless.
         if any(
             value is None or not math.isfinite(float(value)) for value in cell_values
         ):

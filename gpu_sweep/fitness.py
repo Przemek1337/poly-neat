@@ -1,19 +1,4 @@
-"""The fitness the single-network algorithms are scored by.
-
-Paper-default NEAT uses ``steepened_sigmoid`` on its output nodes, so a
-network's outputs live in ``[0, 1]``. The natural fitness for that is the mean
-squared error against a one-hot target, shifted to ``1 - MSE`` so higher is
-better and the value stays non-negative - NEAT's offspring allocation clamps
-negative adjusted fitness to zero.
-
-This mirrors what the library already does elsewhere: C-NEAT scores a
-single-output recognizer as ``1 - mean((indicator - output) ** 2)``
-(``polyneat/evaluators/multiclass_dataset_evaluator.py:17``). That evaluator
-cannot be reused here because it scores one output against one assigned class,
-whereas these algorithms evolve one network with an output per class - but the
-scale matches deliberately, so fitness means the same thing across all six
-algorithms in the sweep.
-"""
+"""The fitness the single-network algorithms are scored by."""
 
 from __future__ import annotations
 
@@ -25,11 +10,7 @@ from polyneat.evaluators.sequential_evaluator_base import SequentialFitnessEvalu
 
 
 class OneHotMeanSquaredErrorFitnessEvaluator(SequentialFitnessEvaluator):
-    """Score a multi-output network as ``1 - MSE`` against a one-hot target.
-
-    A network that outputs 1.0 on the correct class and 0.0 everywhere else
-    scores 1.0; one that does the exact opposite scores 0.0.
-    """
+    """Score a multi-output network as ``1 - MSE`` against a one-hot target."""
 
     def __init__(
         self,

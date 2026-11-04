@@ -1,11 +1,4 @@
-"""One runner per PolyNEAT algorithm, all reduced to the same ``CellOutcome``.
-
-Each runner mirrors the corresponding script under ``examples/`` - same
-evaluators, same assembly - with three deliberate differences: the config is
-built in Python instead of YAML, the network's input and output widths come
-from the dataset, and the budgets are tiny because the sweep asks only whether
-a dataset runs on the GPU and whether fitness moves at all.
-"""
+"""One runner per PolyNEAT algorithm, all reduced to the same ``CellOutcome``."""
 
 from __future__ import annotations
 
@@ -21,7 +14,7 @@ import polyneat as pn
 from gpu_sweep.dataset_catalog import TabularDataset
 from gpu_sweep.fitness import OneHotMeanSquaredErrorFitnessEvaluator
 from gpu_sweep.metrics import evaluate_phenotype_metrics
-from gpu_sweep.output_sums import count_tied_maxima, evaluate_networks_with_output_sums
+from gpu_sweep.output_sums import evaluate_networks_with_output_sums
 from polyneat.core.generation_statistics import GenerationStatistics
 from polyneat.evaluators.binary_recognizer_evaluator import BinaryRecognizerFitnessEvaluator
 from polyneat.evaluators.multiclass_dataset_evaluator import MulticlassDatasetFitnessEvaluator
@@ -47,7 +40,6 @@ class CellOutcome:
         first_generation_best_fitness: First entry, or ``nan`` for an empty run.
         last_generation_best_fitness: Last entry, or ``nan`` for an empty run.
         runtime_seconds: Wall-clock duration of the evolution.
-        phenotype_output_device: Device an actual forward-pass output landed on.
         named_genomes: Genomes worth drawing, keyed by a filename-safe label -
             ``{"best": genome}`` for the single-network algorithms, one entry
             per class for the C-NEAT and L-NEAT ensembles.
@@ -60,8 +52,6 @@ class CellOutcome:
             labels, output sums before the activation, outputs, predictions and
             a tie flag - keyed ``"<split>_<field>"``. See
             :func:`record_per_patient_outputs`.
-        tie_counts: ``{"train": n, "test": n}``, patients whose largest output
-            occurs in more than one column.
         output_sums_match_forward_pass: Whether the activations recomputed
             alongside the sums equal the library phenotype's outputs exactly on
             both splits - the check that the stored sums belong to the scored
@@ -75,12 +65,10 @@ class CellOutcome:
     first_generation_best_fitness: float
     last_generation_best_fitness: float
     runtime_seconds: float
-    phenotype_output_device: str
     named_genomes: dict[str, object]
     structure_notes: dict[str, object]
     generation_species_counts: list = dataclasses.field(default_factory=list)
     per_patient_outputs: dict[str, np.ndarray] = dataclasses.field(default_factory=dict)
-    tie_counts: dict[str, int] = dataclasses.field(default_factory=dict)
     output_sums_match_forward_pass: bool | None = None
 
 
@@ -89,27 +77,18 @@ class PredictionRecord:
     """Per-patient outputs of the scored classifier, plus their summary checks."""
 
     per_patient_outputs: dict[str, np.ndarray]
-    tie_counts: dict[str, int]
     output_sums_match_forward_pass: bool
 
     def as_outcome_fields(self) -> dict[str, object]:
         """The matching :class:`CellOutcome` keyword arguments."""
         return {
             "per_patient_outputs": self.per_patient_outputs,
-            "tie_counts": self.tie_counts,
             "output_sums_match_forward_pass": self.output_sums_match_forward_pass,
         }
 
 
 class LastGenerationBestTracker(pn.BaseEvolutionCallback):
-    """Remember the highest-fitness genome of the most recently evaluated generation.
-
-    The run's reported network is the best genome of the whole run, which may
-    have appeared many generations before the end. This keeps, in memory only,
-    the best genome of the last evaluated population, so it can be stored next
-    to the reported one when the two differ. Ties are broken towards the first
-    genome, as the runner itself does.
-    """
+    """Remember the highest-fitness genome of the most recently evaluated generation."""
 
     def __init__(self) -> None:
         self.genome: object | None = None
@@ -155,12 +134,7 @@ def add_last_generation_network(
     tracker: LastGenerationBestTracker,
     to_network: Callable[[object], object] | None = None,
 ) -> None:
-    """Add the last generation's best network to ``named_genomes`` if it differs.
-
-    ``structure_notes`` records the last generation's number and fitness and
-    whether its best network equals the reported one, so a missing
-    ``<label>_last_generation`` file is explained rather than ambiguous.
-    """
+    """Add the last generation's best network to ``named_genomes`` if it differs."""
     if tracker.genome is None:
         return
     last_network_genome = to_network(tracker.genome) if to_network is not None else tracker.genome
@@ -185,7 +159,6 @@ def build_cell_outcome(
     runtime_seconds: float,
     metric_values: dict[str, float],
     per_class_f1_scores: list[float],
-    phenotype_output_device: str,
     named_genomes: dict[str, object],
     structure_notes: dict[str, object],
     prediction_record: PredictionRecord | None = None,
@@ -197,11 +170,9 @@ def build_cell_outcome(
         runtime_seconds: Wall-clock duration of the run.
         metric_values: Accuracy and macro-F1 on both splits.
         per_class_f1_scores: Test-split F1 of every class.
-        phenotype_output_device: Device the best phenotype's forward pass
-            produced its output on - the sweep's evidence that CUDA was used.
         named_genomes: Genomes to draw, keyed by a filename-safe label.
         structure_notes: Extra structural facts for the topology description.
-        prediction_record: Per-patient outputs and tie counts from
+        prediction_record: Per-patient outputs from
             :func:`record_per_patient_outputs`, when available.
 
     Returns:
@@ -217,7 +188,6 @@ def build_cell_outcome(
         first_generation_best_fitness=curve[0] if curve else float("nan"),
         last_generation_best_fitness=curve[-1] if curve else float("nan"),
         runtime_seconds=runtime_seconds,
-        phenotype_output_device=phenotype_output_device,
         named_genomes=named_genomes,
         structure_notes=structure_notes,
         generation_species_counts=species_counts_of(generation_history),
@@ -225,20 +195,8 @@ def build_cell_outcome(
     )
 
 
-def phenotype_output_device_name(phenotype: object, features: torch.Tensor) -> str:
-    """Run one forward pass and report which device its output landed on."""
-    with torch.no_grad():
-        output_tensor = phenotype.forward_pass(features[:1])
-    return str(output_tensor.device)
-
-
 def move_dataset_to_device(dataset: TabularDataset, device: torch.device) -> TabularDataset:
-    """Copy a dataset's feature tensors onto ``device`` once, up front.
-
-    Phenotypes call ``.to(device)`` on their input on every forward pass, so
-    pre-moving the features turns a per-genome host-to-device copy into a no-op.
-    Labels stay on the CPU: every evaluator indexes them there.
-    """
+    """Copy a dataset's feature tensors onto ``device`` once, up front."""
     return dataclasses.replace(
         dataset,
         train_features=dataset.train_features.to(device),
@@ -251,16 +209,6 @@ def record_per_patient_outputs(
 ) -> PredictionRecord:
     """Store, for every patient of both splits, what the classifier produced.
 
-    Per split (``train`` and ``test``) the arrays are: ``positions`` (row
-    positions in the loaded dataset, ``-1`` when unknown), ``labels``,
-    ``output_sums`` (the sums the output activation is applied to),
-    ``outputs`` (the library phenotype's activations), ``predictions`` (the
-    argmax of ``outputs`` - the rule :mod:`gpu_sweep.metrics` scores with) and
-    ``tied`` (whether the row's largest output occurs more than once).
-
-    The prediction rule itself is unchanged; the sums are stored so that a
-    different rule can be applied after the sweep without evolving again.
-
     Args:
         dataset: The split the classifier was evolved against.
         phenotype: The scored phenotype (a single network or an ensemble).
@@ -269,11 +217,10 @@ def record_per_patient_outputs(
             per class.
 
     Returns:
-        The arrays, the tie counts, and whether the recomputed activations
+        The arrays and whether the recomputed activations
         equal the phenotype's outputs bit for bit on both splits.
     """
     per_patient_outputs: dict[str, np.ndarray] = {}
-    tie_counts: dict[str, int] = {}
     all_outputs_match = True
     for split_name, features, labels, positions in (
         ("train", dataset.train_features, dataset.train_labels, dataset.train_positions),
@@ -302,10 +249,8 @@ def record_per_patient_outputs(
         per_patient_outputs[f"{split_name}_tied"] = (
             (library_outputs == row_maxima).sum(dim=1) > 1
         ).numpy()
-        tie_counts[split_name] = count_tied_maxima(library_outputs)
     return PredictionRecord(
         per_patient_outputs=per_patient_outputs,
-        tie_counts=tie_counts,
         output_sums_match_forward_pass=all_outputs_match,
     )
 
@@ -340,7 +285,7 @@ def _split_metrics(
 
 
 ALGORITHM_RUNNERS: dict[str, object] = {}
-"""Filled in by Tasks 5-8; maps an algorithm name to its runner function."""
+"""Maps an algorithm name to its runner function."""
 
 
 def run_algorithm_on_dataset(
@@ -357,8 +302,7 @@ def run_algorithm_on_dataset(
     Args:
         algorithm_name: Key into :data:`ALGORITHM_RUNNERS`.
         dataset: The split to evolve against.
-        device: Device phenotypes are evaluated (and, for L-NEAT and EXACT,
-            trained) on.
+        device: Device phenotypes are evaluated (and, for L-NEAT, trained) on.
         population_size: Genomes per generation.
         number_of_generations: Generation budget for the run.
         random_seed: Seed for the evolution.
@@ -392,13 +336,7 @@ def _build_multi_output_config(
     random_seed: int,
     device: torch.device,
 ) -> object:
-    """Config for the algorithms that evolve one network with one output per class.
-
-    Everything except the dataset's shape, the run's budget and the device is
-    left at the library default, which is the NEAT paper's value - including
-    ``steepened_sigmoid`` on both hidden and output nodes. The bounded output
-    that implies is what the one-hot ``1 - MSE`` fitness expects.
-    """
+    """Config for the algorithms that evolve one network with one output per class."""
     return config_class(
         population_size=population_size,
         number_of_input_nodes=dataset.number_of_features,
@@ -417,13 +355,7 @@ def _run_single_network_family(
     structure_notes: dict[str, object] | None = None,
     genome_to_draw: Callable[[object], object] | None = None,
 ) -> CellOutcome:
-    """Evolve one network with one output per class, scored by one-hot MSE.
-
-    The shape shared by NEAT, FS-NEAT, NEAT-DBM and HyperNEAT. Fitness is
-    ``1 - MSE`` against the one-hot target, which suits the paper-default
-    bounded output activation and puts these four on the same ``[0, 1]``
-    fitness scale as C-NEAT and L-NEAT.
-    """
+    """Evolve one network with one output per class, scored by one-hot MSE."""
     fitness_evaluator = OneHotMeanSquaredErrorFitnessEvaluator(
         input_features=dataset.train_features,
         target_labels=dataset.train_labels,
@@ -470,9 +402,6 @@ def _run_single_network_family(
         runtime_seconds=runtime_seconds,
         metric_values=metric_values,
         per_class_f1_scores=per_class_f1_scores,
-        phenotype_output_device=phenotype_output_device_name(
-            best_phenotype, dataset.train_features
-        ),
         named_genomes=named_genomes,
         structure_notes=notes,
         prediction_record=prediction_record,
@@ -487,7 +416,7 @@ def run_neat(
     number_of_generations: int,
     random_seed: int,
 ) -> CellOutcome:
-    """Vanilla NEAT: fully connected initial population, softmax fitness."""
+    """Vanilla NEAT: fully connected initial population, one-hot ``1 - MSE`` fitness."""
     config = _build_multi_output_config(
         pn.NEATConfig,
         dataset,
@@ -512,11 +441,7 @@ def run_fsneat(
     number_of_generations: int,
     random_seed: int,
 ) -> CellOutcome:
-    """FS-NEAT: every genome starts from a single input->output connection.
-
-    The cheapest algorithm here on the wide microarray sets, because the initial
-    genomes carry one connection instead of ``n_features * n_classes`` of them.
-    """
+    """FS-NEAT: every genome starts from a single input->output connection."""
     config = _build_multi_output_config(
         pn.NEATConfig,
         dataset,
@@ -595,12 +520,7 @@ def run_cneat(
     number_of_generations: int,
     random_seed: int,
 ) -> CellOutcome:
-    """C-NEAT: one population, a container holding the best recognizer per class.
-
-    Mirrors ``examples/iris/cneat.py``: every organism is scored only on its own
-    class, the container update callback keeps the best genome per class, and
-    the reported classifier is the argmax ensemble over the container.
-    """
+    """C-NEAT: one population, a container holding the best recognizer per class."""
     config = _build_recognizer_config(
         pn.CNEATConfig,
         dataset,
@@ -653,9 +573,6 @@ def run_cneat(
         runtime_seconds=runtime_seconds,
         metric_values=metric_values,
         per_class_f1_scores=per_class_f1_scores,
-        phenotype_output_device=phenotype_output_device_name(
-            ensemble, dataset.train_features
-        ),
         named_genomes={
             name: genome for name, genome in named_genomes.items() if genome is not None
         },
@@ -674,10 +591,6 @@ def draw_stratified_learning_positions(
     rng: np.random.Generator,
 ) -> np.ndarray:
     """Draw L-NEAT's fixed backpropagation subset with every class represented.
-
-    Unlike ``examples/iris/lneat.py``, the per-class draw is clamped to what the
-    class actually has: several of the paper's datasets are small and skewed
-    enough that an even split would ask for more rows than exist.
 
     Args:
         train_labels: Class index of every row in the training split.
@@ -710,12 +623,7 @@ def run_lneat(
     number_of_generations: int,
     random_seed: int,
 ) -> CellOutcome:
-    """L-NEAT: one evolution per class, with Lamarckian backpropagation sessions.
-
-    Mirrors ``examples/iris/lneat.py``. Cost scales with the class count, so the
-    reported runtime and generation count are totals across the per-class runs
-    and the fitness fields are averaged over them.
-    """
+    """L-NEAT: one evolution per class, with Lamarckian backpropagation sessions."""
     config = _build_recognizer_config(
         pn.LNEATConfig,
         dataset,
@@ -833,10 +741,6 @@ def run_lneat(
         metric_values=metric_values,
         per_class_f1_scores=per_class_f1_scores,
         generation_best_fitnesses=averaged_curve,
-        # Must equal len(averaged_curve): every consumer treats
-        # generations_completed as that curve's length, and the shared test
-        # helper asserts it. The total across the per-class evolutions is a
-        # different quantity and lives in structure_notes instead.
         generations_completed=len(averaged_curve),
         first_generation_best_fitness=(
             averaged_curve[0] if averaged_curve else float("nan")
@@ -845,9 +749,6 @@ def run_lneat(
             averaged_curve[-1] if averaged_curve else float("nan")
         ),
         runtime_seconds=total_runtime_seconds,
-        phenotype_output_device=phenotype_output_device_name(
-            ensemble, dataset.train_features
-        ),
         named_genomes=named_genomes,
         structure_notes=structure_notes,
         generation_species_counts=per_class_species_counts,
@@ -867,23 +768,7 @@ def run_hyperneat(
     number_of_generations: int,
     random_seed: int,
 ) -> CellOutcome:
-    """HyperNEAT: a CPPN paints the weights of a 1-D input -> output substrate.
-
-    Only the substrate geometry comes from the dataset. Every other field -
-    the CPPN function set, the weight expression threshold, the substrate's
-    bounded activation - is left at the library default, which for this config
-    is already the value published by Stanley, D'Ambrosio & Gauci (2009).
-    """
-    # DEVIATION, stated deliberately: substrate_hidden_layer_sizes defaults to
-    # (3,) in HyperNEATConfig, and this sets it to (). Neither is a published
-    # value - Stanley, D'Ambrosio & Gauci build a task-specific substrate per
-    # experiment, and a fixed 3-node hidden layer is as arbitrary for a
-    # 30-feature medical dataset as no hidden layer is. The empty choice matches
-    # the two-sheet "state-space sandwich" of the paper's figure 6c, which is
-    # what examples/mnist/hyperneat.py also uses, and it keeps the substrate a
-    # direct feature-to-class mapping so the drawn picture is readable. Change
-    # it here if you want a hidden sheet; it is the one HyperNEAT knob this
-    # sweep does not leave at its default.
+    """HyperNEAT: a CPPN paints the weights of a 1-D input -> output substrate."""
     config = pn.HyperNEATConfig(
         population_size=population_size,
         random_seed=random_seed,

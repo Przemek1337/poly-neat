@@ -1,11 +1,4 @@
-"""Convergence curves, and the generation at which a run stops improving.
-
-Every run stores its per-generation best fitness. Those curves answer the
-question the sweep exists to ask about budgets: is five generations too few,
-and if not, where does the curve flatten? A generation's best fitness can dip
-below an earlier one, so "has it stopped improving" is asked of the running
-best rather than of the raw curve.
-"""
+"""Convergence curves, and the generation at which a run stops improving."""
 
 from __future__ import annotations
 
@@ -90,10 +83,6 @@ def describe_plateau(
 ) -> tuple[int | None, str]:
     """The single source of truth for what a figure and its caption both say.
 
-    Both the figure title and its legend entry are derived from this one call,
-    so a cell can never ship a picture whose title claims a plateau while its
-    legend says the run was still improving.
-
     Args:
         curve: The mean curve being plotted.
         number_of_runs_at_final_generation: How many runs actually reached the
@@ -124,10 +113,6 @@ def describe_plateau(
 def mean_curve(curves: list[list[float]]) -> list[float]:
     """Average several curves point-wise, truncated to the shortest one.
 
-    Runs that ended early - a stagnation stop, a shorter per-class evolution -
-    make the curves ragged. Truncating keeps every averaged point backed by the
-    same number of runs, so the mean curve never jumps where a run drops out.
-
     Args:
         curves: One curve per run.
 
@@ -153,10 +138,6 @@ def plot_cell_convergence(
 ) -> None:
     """Plot every run, its running best, and the mean, marking the plateau.
 
-    Title and legend both come from one :func:`describe_plateau` call, so the
-    two can never contradict each other. Nothing is written when there are no
-    curves to draw.
-
     Args:
         curves: One per-generation best-fitness curve per run.
         output_path: Target ``.png`` file; parents are created.
@@ -174,9 +155,6 @@ def plot_cell_convergence(
     # Per-run raw curves, faint - they show the spread and the dips.
     for curve in non_empty_curves:
         pyplot.plot(range(len(curve)), curve, color="#cde8f5", linewidth=0.8, alpha=0.7)
-    # Per-run running best, still faint but solid - this is the quantity the
-    # plateau is measured on, so it has to be visible. Drawing only the raw
-    # curves would put the plateau line where nothing observable happens.
     for curve in non_empty_curves:
         best = running_best_curve(curve)
         pyplot.plot(range(len(best)), best, color="#8ecae6", linewidth=0.9, alpha=0.8)
@@ -228,11 +206,6 @@ def plot_dataset_convergence(
     dataset_key: str,
 ) -> None:
     """Plot one dataset's algorithms together, one mean running-best curve each.
-
-    The three fitness formulas in this sweep (one-hot MSE, per-class indicator
-    MSE, and L-NEAT's equation 1) share the range ``[0, 1]`` but not a meaning,
-    so this figure is for comparing the *shape* of convergence - when a curve
-    rises and when it flattens - and never the heights. The axis label says so.
 
     Args:
         mean_curve_by_algorithm: Averaged curve of each algorithm.

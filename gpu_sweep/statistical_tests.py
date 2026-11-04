@@ -1,19 +1,4 @@
-"""Friedman and Holm, per Derrac et al. (2011).
-
-Reference:
-    Derrac, J., Garcia, S., Molina, D., & Herrera, F. (2011). A practical
-    tutorial on the use of nonparametric statistical tests as a methodology for
-    comparing evolutionary and swarm intelligence algorithms. *Swarm and
-    Evolutionary Computation*, 1(1), 3-18.
-
-The paper's own worked examples are this module's test fixtures, so the
-implementation is checked against published numbers rather than against itself.
-The omnibus decision is read from the Friedman chi-squared statistic itself; the
-Iman-Davenport derivation of section 4.2 is deliberately not used. Only Holm is
-implemented as a post-hoc procedure: section 6.2 states that it
-"can always be considered better than Bonferroni-Dunn's procedure", and section
-6.3 rejects Nemenyi for all-pairs work as "a very conservative procedure".
-"""
+"""Friedman and Holm, per Derrac et al. (2011)."""
 
 from __future__ import annotations
 
@@ -31,10 +16,6 @@ DEFAULT_ALPHA = 0.05
 
 def rank_row(values: list[float], *, higher_is_better: bool) -> list[float]:
     """Rank one problem's results, 1 for the best, averaging ties.
-
-    Section 4.2, step 2: "For each problem i, rank values from 1 (best result)
-    to k (worst result)", and "in case of ties, we recommend computing average
-    ranks".
 
     Args:
         values: One value per algorithm.
@@ -70,8 +51,6 @@ def average_ranks(
     matrix_values: list[list[float]], *, higher_is_better: bool
 ) -> list[float]:
     """Average each algorithm's rank across every problem.
-
-    Section 4.2, step 3: ``R_j = (1/n) * sum_i r_ij``.
 
     Args:
         matrix_values: ``values[problem][algorithm]``.
@@ -174,8 +153,6 @@ def friedman_post_hoc_z(
 ) -> float:
     """The post-hoc z statistic for two average ranks (Eq. 12).
 
-    ``z = (R_i - R_j) / sqrt(k(k + 1) / (6n))``.
-
     Args:
         rank_i: Average rank of the first algorithm.
         rank_j: Average rank of the second algorithm.
@@ -195,12 +172,6 @@ def friedman_post_hoc_z(
 
 def holm_adjusted_p_values(unadjusted_p_values: list[float]) -> list[float]:
     """Holm's step-down adjusted p-values (Section 4.3).
-
-    ``APV_i = min{1, max{(m - j + 1) * p_j : 1 <= j <= i}}`` over p-values
-    sorted ascending. The running maximum is what makes the sequence monotone,
-    and it is also what makes comparing an adjusted p-value against alpha
-    exactly equivalent to the paper's step-down stopping rule - once one
-    hypothesis is retained, every later one is retained too.
 
     Args:
         unadjusted_p_values: One p-value per hypothesis, in any order.
@@ -225,9 +196,6 @@ def holm_adjusted_p_values(unadjusted_p_values: list[float]) -> list[float]:
 
 def control_method_index(average_rank_values: list[float]) -> int:
     """Index of the best-ranked algorithm, which becomes the control method.
-
-    The paper takes the best performer as the control in every 1-to-N example,
-    since the question being asked is whether it beats the rest.
 
     Args:
         average_rank_values: ``R_j`` per algorithm.
@@ -303,8 +271,6 @@ def post_hoc_control_comparisons(
 ) -> list[Comparison]:
     """Compare every algorithm against the best-ranked one (Section 4.3).
 
-    The family holds ``k - 1`` hypotheses.
-
     Args:
         friedman_result: Output of the omnibus test.
         algorithm_names: Names aligned with ``friedman_result.average_ranks``.
@@ -329,12 +295,6 @@ def post_hoc_all_pairs_comparisons(
     alpha: float = DEFAULT_ALPHA,
 ) -> list[Comparison]:
     """Compare every algorithm against every other (Section 5).
-
-    The family holds ``k(k - 1)/2`` hypotheses, so Holm divides alpha far more
-    aggressively here than in the control family. The paper's alternative,
-    Nemenyi, is deliberately not implemented - section 6.3 calls it "a very
-    conservative procedure, and many of the obvious differences may not be
-    detected".
 
     Args:
         friedman_result: Output of the omnibus test.

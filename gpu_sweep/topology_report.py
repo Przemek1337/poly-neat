@@ -1,13 +1,4 @@
-"""Two views of an evolved network: a layered picture and a text description.
-
-``polyneat.viz.network_topology_renderer`` lays nodes out with a force
-simulation, which shows clusters but hides layer structure. Here every node is
-assigned an explicit layer - its longest path from the inputs - and
-``networkx.multipartite_layout`` pins each layer to its own column, so the
-depth NEAT has grown is visible at a glance. Every picture is paired with a
-``.txt`` description holding the same facts as text, which is easier to skim
-across 120 cells than 120 images.
-"""
+"""Two views of an evolved network: a layered picture and a text description."""
 
 from __future__ import annotations
 
@@ -39,19 +30,6 @@ def _enabled_edges(genome: object) -> list[tuple[int, int]]:
 def compute_layer_index_by_node_id(genome: object) -> dict[int, int]:
     """Assign every node a layer, so the drawing reads inputs-left to outputs-right.
 
-    Inputs and bias nodes are layer 0. Every other node sits one past the
-    deepest node feeding it through an enabled connection, which is its longest
-    path from the inputs. Output nodes are then all pulled onto one final
-    column, one past the deepest non-output node, so they line up even when
-    some are reached by shorter paths than others.
-
-    A hidden node with no enabled incoming connection is **not** layer 0. It is
-    unreachable - which happens routinely, since ``AddNodeMutation`` disables
-    the edge it splits and FS-NEAT starts from a single connection - and
-    putting it in layer 0 draws it in the input column, where it reads as an
-    input. Those nodes go to their own layer 1 instead, so the input column
-    contains inputs and nothing else.
-
     Args:
         genome: Anything exposing ``node_genes`` and ``connection_genes``.
 
@@ -77,9 +55,6 @@ def compute_layer_index_by_node_id(genome: object) -> dict[int, int]:
             return 0
         source_ids = incoming_source_ids.get(node_id, [])
         if not source_ids:
-            # Unreachable, not an input. Layer 1 keeps it out of the input
-            # column; it will still be drawn with no incoming edges, which is
-            # what makes it recognisable as orphaned.
             return 1
         deepest_source = max(
             depth_of(source_id, visiting | {node_id}) for source_id in source_ids
@@ -284,12 +259,7 @@ class RecordedConnection:
 
 @dataclass(frozen=True)
 class TopologyRecord:
-    """A stored network structure that stands in for a genome.
-
-    The attribute names match ``NEATGenome``'s deliberately, so every function
-    in this module accepts a live genome or a record read back from disk with
-    no branching.
-    """
+    """A stored network structure that stands in for a genome."""
 
     node_genes: list[RecordedNode]
     connection_genes: list[RecordedConnection]
@@ -298,13 +268,7 @@ class TopologyRecord:
 def genome_to_record_payload(
     genome: object, *, title: str, structure_notes: dict[str, object]
 ) -> dict[str, object]:
-    """Flatten a genome into a JSON-safe payload.
-
-    Only what the drawing needs is kept: node identity, type and activation,
-    plus each connection's endpoints, weight and enabled flag. Innovation
-    numbers, fitness and every algorithm-specific field are dropped - this is a
-    picture's worth of structure, not a genome that can be evolved further.
-    """
+    """Flatten a genome into a JSON-safe payload."""
     return {
         "title": title,
         "structure_notes": structure_notes,
@@ -368,17 +332,11 @@ def write_topology_record(
     title: str,
     structure_notes: dict[str, object],
 ) -> None:
-    """Store ``<base_name>.json`` for later drawing. Draws nothing itself.
-
-    This is what the sweep's child processes call. Rendering is a separate,
-    manual step so that no GPU run spends its timeout inside matplotlib.
-    """
+    """Store ``<base_name>.json`` for later drawing. Draws nothing itself."""
     output_directory.mkdir(parents=True, exist_ok=True)
     payload = genome_to_record_payload(
         genome, title=title, structure_notes=structure_notes
     )
-    # Compact on purpose: every run stores its network now, and the microarray
-    # networks carry thousands of connections each.
     (output_directory / f"{base_name}.json").write_text(
         json.dumps(payload, separators=(",", ":")), encoding="utf-8"
     )
@@ -386,10 +344,6 @@ def write_topology_record(
 
 def render_topology_records(topology_directory: Path) -> int:
     """Draw every stored record in ``topology_directory``.
-
-    Run this by hand after a sweep, as often as you like - it only reads the
-    stored JSON, so restyling costs nothing and re-running the sweep is never
-    required.
 
     Args:
         topology_directory: Directory holding ``*.json`` topology records.

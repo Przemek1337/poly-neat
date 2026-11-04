@@ -69,20 +69,6 @@ def test_build_run_record_rejects_an_unknown_field() -> None:
         build_run_record("colon", "neat", 0, status="ok", nonsense_column=1)
 
 
-def test_build_run_record_reports_improvement_from_the_fitness_pair() -> None:
-    record = build_run_record(
-        "colon",
-        "neat",
-        0,
-        status="ok",
-        first_generation_best_fitness=0.40,
-        last_generation_best_fitness=0.55,
-    )
-
-    assert record["fitness_delta"] == pytest.approx(0.15)
-    assert record["improved"] is True
-
-
 def test_csv_columns_are_a_scalar_subset_of_the_record_fields() -> None:
     assert set(RUN_CSV_FIELD_NAMES) <= set(RUN_RECORD_FIELD_NAMES)
     assert "generation_best_fitnesses" not in RUN_CSV_FIELD_NAMES

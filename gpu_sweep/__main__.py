@@ -8,19 +8,11 @@ Run from the repository root on the target machine:
     uv run python -m gpu_sweep --analyze gpu_sweep_results/<timestamp>
     uv run python -m gpu_sweep --render-topology gpu_sweep_results/<timestamp>
 
-The defaults are small on purpose. The thesis protocol needs every knob spelled
-out:
+The defaults are small, for quick checks. The protocol reported in the paper
+sets every option explicitly:
 
-    uv run python -u -m gpu_sweep --runs 15 --generations 150 --population 50 \
+    uv run python -u -m gpu_sweep --runs 15 --generations 150 --population 50 \\
         --timeout-seconds 36000 --train-fraction 0.66 --seed 42
-
-``--device cpu`` runs the same pipeline without CUDA, for smoke tests only.
-
-Every run of every (dataset, algorithm) cell happens in its own child process
-with a wall-clock timeout, so one hang or CUDA out-of-memory costs one run
-rather than the sweep. Aggregation, statistics and figures are recomputed from
-the stored records by --analyze; the network pictures are drawn separately by
---render-topology, which is a manual step on purpose.
 """
 
 from __future__ import annotations
@@ -67,16 +59,16 @@ PROTOCOL_LABELS: dict[str, str] = {
     "split_seed_rule": "seed + 1000 + run_index",
     "prediction_rule": "argmax of the output activations, ties to the lowest class index",
 }
-"""Stored in every run record and in ``sweep_meta.json`` so records of this
-protocol cannot be mixed up with the first sweep's, which scaled over all rows
-and used one split for every run."""
+"""Stored in every run record and in ``sweep_meta.json``, so every record states
+where the feature scaling was fitted, how the split seed was derived and how
+network outputs were turned into a class."""
 
 
 def build_argument_parser() -> argparse.ArgumentParser:
     """Build the sweep's argument parser."""
     parser = argparse.ArgumentParser(
         prog="gpu_sweep",
-        description="Run every PolyNEAT algorithm against the paper's tabular datasets on CUDA",
+        description="Run every PolyNEAT algorithm against the tabular medical datasets on CUDA",
         allow_abbrev=False,
     )
     parser.add_argument(
@@ -90,7 +82,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
         nargs="+",
         default=None,
         choices=ALGORITHM_NAMES,
-        help="algorithms to run (default: all seven)",
+        help="algorithms to run (default: all six)",
     )
     parser.add_argument(
         "--generations",
@@ -211,7 +203,7 @@ def select_cells(
 
     Args:
         dataset_keys: Explicit dataset selection; ``None`` means the whole catalog.
-        algorithm_names: Explicit algorithm selection; ``None`` means all seven.
+        algorithm_names: Explicit algorithm selection; ``None`` means all six.
 
     Returns:
         Cells in catalog order, algorithms in :data:`ALGORITHM_NAMES` order.
@@ -240,9 +232,6 @@ def select_runs(
 ) -> list[tuple[str, str, int]]:
     """Expand every cell into ``number_of_runs`` numbered repetitions.
 
-    Runs of one cell stay adjacent, so a sweep stopped early has complete cells
-    rather than one run of everything.
-
     Args:
         cells: ``(dataset_key, algorithm_name)`` pairs.
         number_of_runs: Repetitions per cell.
@@ -262,15 +251,12 @@ RUN_CSV_FIELD_NAMES: tuple[str, ...] = (
     "algorithm",
     "run_index",
     "status",
-    "device",
     "number_of_samples",
     "number_of_features",
     "number_of_classes",
     "generations_completed",
     "first_generation_best_fitness",
     "last_generation_best_fitness",
-    "fitness_delta",
-    "improved",
     "plateau_generation",
     "train_accuracy",
     "test_accuracy",
@@ -278,13 +264,9 @@ RUN_CSV_FIELD_NAMES: tuple[str, ...] = (
     "test_macro_f1",
     "runtime_seconds",
     "peak_gpu_memory_megabytes",
-    "phenotype_output_device",
-    "device_name",
     "evolution_seed",
     "split_seed",
     "constant_train_feature_count",
-    "train_tie_count",
-    "test_tie_count",
     "output_sums_match_forward_pass",
     "feature_scaling_fit",
     "prediction_rule",
@@ -319,10 +301,6 @@ def build_run_record(
 ) -> dict[str, object]:
     """Build one fully populated run record.
 
-    Every key in :data:`RUN_RECORD_FIELD_NAMES` is present - missing values are
-    ``None`` - so a failed run lines up with a successful one and the CSV
-    writer never has to guess.
-
     Args:
         dataset_key: Catalog key of the dataset.
         algorithm_name: Algorithm the run used.
@@ -331,8 +309,7 @@ def build_run_record(
         **field_values: Any other record fields to fill in.
 
     Returns:
-        The record, with ``fitness_delta`` and ``improved`` derived from the
-        first/last generation fitness pair when both are present.
+        The record.
 
     Raises:
         KeyError: If a field name is not in :data:`RUN_RECORD_FIELD_NAMES`.
@@ -346,12 +323,6 @@ def build_run_record(
         if field_name not in record:
             raise KeyError(f"{field_name!r} is not a run record field")
         record[field_name] = value
-
-    first_fitness = record["first_generation_best_fitness"]
-    last_fitness = record["last_generation_best_fitness"]
-    if isinstance(first_fitness, float) and isinstance(last_fitness, float):
-        record["fitness_delta"] = last_fitness - first_fitness
-        record["improved"] = last_fitness > first_fitness
     return record
 
 
@@ -370,8 +341,8 @@ def resolve_cuda_device() -> torch.device:
     """Return the CUDA device, or exit when the machine has none.
 
     Raises:
-        SystemExit: With code 1 when CUDA is unavailable. The sweep exists to
-            answer a GPU question, so a CPU fallback would be a wrong answer.
+        SystemExit: With code 1 when CUDA is unavailable. Runtimes are part of
+            the results, so a silent CPU fallback would make them incomparable.
     """
     if not torch.cuda.is_available():
         raise SystemExit(
@@ -383,11 +354,7 @@ def resolve_cuda_device() -> torch.device:
 
 
 def resolve_device(device_name: str) -> torch.device:
-    """Return the device ``--device`` asks for.
-
-    ``cuda`` goes through :func:`resolve_cuda_device`, so a machine without
-    CUDA still stops with an error instead of silently falling back.
-    """
+    """Return the device ``--device`` asks for."""
     if device_name == "cpu":
         return torch.device("cpu")
     return torch.device(resolve_cuda_device())
@@ -408,11 +375,7 @@ def split_seed_for_run(base_seed: int, run_index: int) -> int:
 def write_split_record(
     dataset: object, split_seed: int, split_path: Path, *, group_split: bool = False
 ) -> None:
-    """Store a run's split positions and fitted scaling, once per (dataset, run).
-
-    Every algorithm of a run sees the same split, so the first one to get here
-    writes the file and the others leave it alone.
-    """
+    """Store a run's split positions and fitted scaling, once per (dataset, run)."""
     if split_path.exists():
         return
     write_json_atomically(
@@ -442,19 +405,7 @@ def run_single_run(
     run_index: int,
     arguments: argparse.Namespace,
 ) -> dict[str, object]:
-    """Perform one run of one cell in this process. The child-process body.
-
-    The split seed is ``--seed + SPLIT_SEED_OFFSET + run_index``, so every run
-    sees a different stratified split while all algorithms of the same run see
-    the same one; the evolution seed is ``--seed + run_index``. The spread
-    between runs therefore covers both the search and the sampling of the test
-    patients.
-
-    Besides the JSON record it writes, next to the ``runs`` directory that
-    ``--result-path`` points into: the run's split and scaling
-    (``splits/``), the per-patient outputs (``predictions/``) and, when
-    ``--topology-dir`` is given, the scored network (``topology/``).
-    """
+    """Perform one run of one cell in this process. The child-process body."""
     from gpu_sweep.algorithm_runners import run_algorithm_on_dataset
     from gpu_sweep.convergence import find_plateau_generation
     from gpu_sweep.dataset_catalog import DATASET_SPECS, load_tabular_dataset
@@ -471,8 +422,6 @@ def run_single_run(
         random_seed=split_seed,
         group_split=arguments.group_split,
     )
-    # --result-path is <output>/runs/<name>.json; the other per-run artifacts
-    # live beside the runs directory.
     output_directory = Path(arguments.result_path).parent.parent
     write_split_record(
         dataset,
@@ -484,8 +433,6 @@ def run_single_run(
         "number_of_samples": dataset.number_of_samples,
         "number_of_features": dataset.number_of_features,
         "number_of_classes": dataset.number_of_classes,
-        "device": str(device),
-        "device_name": device_display_name(device),
         "evolution_seed": evolution_seed,
         "split_seed": split_seed,
         "constant_train_feature_count": len(dataset.feature_scaling.constant_feature_indices),
@@ -513,8 +460,6 @@ def run_single_run(
         )
 
     if arguments.topology_dir is not None:
-        # Store only. Drawing happens later, via --render-topology, so a run on
-        # a wide dataset never spends its timeout inside matplotlib.
         for genome_label, genome in outcome.named_genomes.items():
             write_topology_record(
                 genome,
@@ -548,14 +493,11 @@ def run_single_run(
         generation_best_fitnesses=outcome.generation_best_fitnesses,
         generation_species_counts=outcome.generation_species_counts,
         per_class_f1_scores=outcome.per_class_f1_scores,
-        train_tie_count=outcome.tie_counts.get("train"),
-        test_tie_count=outcome.tie_counts.get("test"),
         output_sums_match_forward_pass=outcome.output_sums_match_forward_pass,
         first_generation_best_fitness=outcome.first_generation_best_fitness,
         last_generation_best_fitness=outcome.last_generation_best_fitness,
         plateau_generation=find_plateau_generation(outcome.generation_best_fitnesses),
         runtime_seconds=outcome.runtime_seconds,
-        phenotype_output_device=outcome.phenotype_output_device,
         peak_gpu_memory_megabytes=(
             torch.cuda.max_memory_allocated(device) / (1024 * 1024)
             if device.type == "cuda"
@@ -662,11 +604,6 @@ def update_sweep_meta(
     number_of_runs: int,
 ) -> None:
     """Write ``sweep_meta.json``, appending to it on ``--resume`` instead of overwriting.
-
-    The top-level fields describe the sweep as first started. Every invocation
-    - the first one and each resume - adds an entry to ``invocations`` with its
-    own arguments, device, library versions and repository state, so a sweep
-    finished over several sessions keeps the full history.
     """
     status_lines = _git_output("status", "--porcelain")
     invocation = {
@@ -718,11 +655,6 @@ def update_sweep_meta(
 def check_resume_split_mode(meta_path: Path, group_split: bool) -> None:
     """Refuse to resume a sweep under a different ``--group-split`` setting.
 
-    A resumed sweep skips the runs already recorded, so a mismatch would leave
-    row-wise and subject-wise splits silently mixed in one results directory.
-    Sweeps started before the flag existed have no ``group_split`` field and
-    count as row-wise.
-
     Raises:
         SystemExit: With code 1 when the setting differs from the original one.
     """
@@ -769,9 +701,6 @@ def run_sweep(arguments: argparse.Namespace, cells: list[tuple[str, str]]) -> Pa
         number_of_runs=len(runs),
     )
 
-    # Records are gathered from disk after the loop rather than accumulated
-    # here, so a resumed sweep reports the runs it skipped alongside the ones
-    # it just ran.
     for position, (dataset_key, algorithm_name, run_index) in enumerate(runs, start=1):
         result_path = runs_directory / f"{dataset_key}__{algorithm_name}__run{run_index}.json"
         if arguments.resume is not None and result_path.exists():
@@ -782,9 +711,6 @@ def run_sweep(arguments: argparse.Namespace, cells: list[tuple[str, str]]) -> Pa
                     flush=True,
                 )
                 continue
-            # A failed or timed-out run is retried. Its old record moves aside
-            # rather than being deleted, and must not stay at result_path: the
-            # loop below reads result_path to learn how the new attempt went.
             set_aside_failed_record(result_path, output_directory / "runs_failed")
         print(
             f"\n=== [{position}/{len(runs)}] {dataset_key}/{algorithm_name} "
@@ -823,10 +749,6 @@ def run_sweep(arguments: argparse.Namespace, cells: list[tuple[str, str]]) -> Pa
             write_json_atomically(record, result_path)
         print(f"-> {record['status']} (test macro-F1 {record['test_macro_f1']})", flush=True)
 
-    # Rebuild runs.csv from the stored JSON rather than from an in-memory
-    # list, so it is generated from exactly the source aggregates.csv reads.
-    # Writing one from memory and the other from disk lets the two disagree
-    # after a resumed or partially-failed sweep.
     write_runs_csv(load_run_records(runs_directory), output_directory / "runs.csv")
     analyze_results_directory(output_directory)
     return output_directory

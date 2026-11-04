@@ -1,29 +1,4 @@
-"""The paper's tabular medical datasets, each fetched from an anonymous URL.
-
-Twenty of the paper's twenty-four entries are here. BreastEW is dropped as a
-duplicate of Diagnostic (the same WDBC file; the paper's 596 is a typo for 569)
-and the Kaggle Heart set as a duplicate of Cleveland. ParkinsonC (a .rar inside
-a UCI zip) and COVID-19 (Kaggle, authenticated) have no anonymous download and
-are out of scope for an automatic sweep.
-
-Each dataset is fetched from the source the paper cites for it: UCI for most
-rows, scikit-feature for the microarray sets and KEEL for Saheart. KEEL ships a
-zip holding one ``.dat`` file, which is extracted next to the archive.
-
-Every dataset is standardised per column - zero mean, unit variance. One
-scaling for all twenty keeps runtimes and fitness curves comparable across the
-sweep, and it is the scaling the wide microarray sets need anyway: their
-expression values span several orders of magnitude, which min-max would squash
-into a narrow band near zero. The statistics are fitted on the training rows
-only and then applied to both halves, so the test rows never influence the
-scaling. A column that is constant across the training rows is set to zero in
-both halves (see :class:`~gpu_sweep.raw_parsing.FeatureScaling`), which keeps
-the network's input width unchanged.
-
-The first sweep standardised over all rows before the split; that version is
-still available as :func:`~gpu_sweep.raw_parsing.scale_feature_columns` for
-re-scoring its stored networks.
-"""
+"""The 20 tabular medical datasets of the benchmark, each fetched from a public URL."""
 
 from __future__ import annotations
 
@@ -59,7 +34,7 @@ class TabularDatasetSpec:
 
     Attributes:
         dataset_key: Catalog key, also the cache subdirectory name.
-        human_name: Name as the paper's table spells it.
+        human_name: Display name of the dataset.
         reader: ``"delimited"``, ``"whitespace"``, ``"arff"``, ``"keel"`` or
             ``"matlab"``. A KEEL ``.dat`` file is read like ARFF: only the rows
             after ``@data`` count.
@@ -70,7 +45,7 @@ class TabularDatasetSpec:
         number_of_classes: Class count after label mapping.
         feature_scaling: ``"standardize"`` everywhere - see the module
             docstring for why the sweep does not mix scalings.
-        expected_shape: ``(n_samples, n_features)`` this plan verified.
+        expected_shape: ``(n_samples, n_features)`` the parsed file must have.
         delimiter/skip_header_rows/label_column_index/feature_column_indices/
         label_value_to_index/categorical_value_maps/missing_value_handling:
             Text-reader arguments; unused by the MATLAB reader.
@@ -106,14 +81,7 @@ class TabularDatasetSpec:
 
 @dataclass(frozen=True)
 class TabularDataset:
-    """A stratified train/test split of one dataset, ready for a fitness evaluator.
-
-    ``train_positions`` and ``test_positions`` are row positions into the
-    dataset as :func:`load_features_and_labels` returns it (after rows with
-    missing values are dropped); ``feature_scaling`` holds the statistics that
-    were fitted on the training rows. All three are ``None`` for a dataset
-    assembled by hand, e.g. in tests.
-    """
+    """A stratified train/test split of one dataset, ready for a fitness evaluator."""
 
     dataset_key: str
     train_features: torch.Tensor  # [n_train, n_features] float32
@@ -435,9 +403,6 @@ def load_features_and_labels(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Download (once) and parse one dataset into unscaled features and labels.
 
-    Scaling is left to :func:`load_tabular_dataset`, which fits it on the
-    training rows once the split is known.
-
     Args:
         spec: Catalog entry describing the files and their layout.
         cache_root: Directory the raw files are cached under, one
@@ -502,10 +467,6 @@ def _read_text_rows(spec: TabularDatasetSpec, dataset_directory: Path) -> list[l
 def load_group_keys(spec: TabularDatasetSpec, *, cache_root: Path) -> np.ndarray:
     """Subject key of every row, aligned with :func:`load_features_and_labels`.
 
-    Rows that ``drop_row`` discards (a missing marker in a non-categorical
-    feature column) are discarded here too, so position ``i`` of the result
-    belongs to row ``i`` of the feature matrix.
-
     Raises:
         ValueError: If the spec names no group column.
     """
@@ -532,11 +493,6 @@ def stratified_group_train_test_positions(
     labels: np.ndarray, groups: np.ndarray, *, train_fraction: float, random_seed: int
 ) -> tuple[np.ndarray, np.ndarray]:
     """Split whole subjects per class, so no subject has rows in both halves.
-
-    The subject-level counterpart of :func:`stratified_train_test_positions`:
-    within each class, the subjects (not the rows) are shuffled and
-    ``round(train_fraction * n_subjects)`` of them go to training. Every row of
-    a subject follows its subject.
 
     Args:
         labels: ``[n_samples]`` array of class indices.
@@ -580,11 +536,6 @@ def stratified_train_test_positions(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Split row positions per class so both halves see every class.
 
-    A plain shuffle-split can leave a rare class out of the training half -
-    Cleveland's rarest class is 13 of 297 rows - and the per-class evaluators
-    C-NEAT and L-NEAT use raise ``ValueError`` when that happens. Splitting
-    within each class removes the failure mode entirely.
-
     Args:
         labels: ``[n_samples]`` array of class indices.
         train_fraction: Share of each class assigned to training.
@@ -619,10 +570,6 @@ def load_tabular_dataset(
     group_split: bool = False,
 ) -> TabularDataset:
     """Load one dataset, cut it into a stratified train/test split, then scale it.
-
-    The split depends only on the labels, ``train_fraction`` and
-    ``random_seed`` (and the subject keys under ``group_split``). The scaling
-    is fitted on the training rows and applied to both halves.
 
     Args:
         spec: Catalog entry to load.

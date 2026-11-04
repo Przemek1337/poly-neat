@@ -1,13 +1,4 @@
-"""Classification metrics for the sweep: accuracy and macro-averaged F1.
-
-Accuracy alone is a poor summary on these datasets - several are strongly
-skewed, so a model that answers with the majority class scores well while
-learning nothing. Macro-F1 averages the per-class F1 without weighting by
-class frequency, which makes ignoring a small class expensive.
-
-Written here rather than taken from a library because the sweep adds no
-dependencies, and because ``polyneat``'s own evaluators report accuracy only.
-"""
+"""Classification metrics for the sweep: accuracy and macro-averaged F1."""
 
 from __future__ import annotations
 
@@ -16,11 +7,6 @@ import torch
 
 def predict_class_indices(phenotype: object, features: torch.Tensor) -> torch.Tensor:
     """Return the predicted class index of every row.
-
-    Every phenotype in this sweep - single networks and the C-NEAT and L-NEAT
-    argmax ensembles alike - emits one score column per class, so the argmax is
-    the prediction in all cases. This mirrors what
-    ``ClassificationAccuracyEvaluator`` does inside ``polyneat``.
 
     Args:
         phenotype: Anything exposing ``forward_pass``.
@@ -40,12 +26,6 @@ def per_class_f1_scores(
     number_of_classes: int,
 ) -> list[float]:
     """F1 of every class, in class-index order.
-
-    Degenerate cases are resolved to zero rather than left undefined: a class
-    the model never predicts has precision 0, a class absent from the targets
-    has recall 0, and a class with neither has F1 0. The stratified split
-    guarantees every class appears in both halves, so only the first case
-    arises in practice.
 
     Args:
         predicted_labels: ``[n_samples]`` predicted class indices.

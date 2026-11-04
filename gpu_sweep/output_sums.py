@@ -1,20 +1,4 @@
-"""Output-node sums before the activation, computed from a network genome.
-
-Every output in this sweep goes through ``steepened_sigmoid``, which in float32
-returns exactly 1.0 for any sum above about 3.4 and exactly 0.0 below about
--20.3. Distinct sums therefore collapse onto the same output value, and the
-``argmax`` in :mod:`gpu_sweep.metrics` breaks such ties towards the lowest class
-index. The sums keep the ordering the outputs lose, so the sweep stores them per
-patient: any other prediction rule can then be applied after the run without
-evolving anything again.
-
-The library's ``TorchFeedForwardPhenotype.forward_pass`` returns only the
-activations, and the sweep does not modify the library. This module therefore
-walks the genome itself, with the same node order and the same tensor
-operations in the same sequence, so its activations are identical to the
-library's. :func:`gpu_sweep.algorithm_runners._split_metrics` checks that on
-every run and records the result.
-"""
+"""Output-node sums before the activation, computed from a network genome."""
 
 from __future__ import annotations
 
@@ -32,11 +16,6 @@ def evaluate_genome_with_output_sums(
     device: torch.device | str,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Run one feed-forward network genome and return activations and output sums.
-
-    Mirrors ``polyneat/core/neat/torch_feedforward_phenotype.py``: inputs in
-    node registration order, every bias node a constant 1.0, nodes evaluated in
-    topological order, each node's sum accumulated over its enabled incoming
-    connections in connection-gene order, starting from zeros.
 
     Args:
         network_genome: Anything with ``node_genes`` (``node_id``,
@@ -123,11 +102,6 @@ def evaluate_networks_with_output_sums(
     device: torch.device | str,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Activations and output sums of a classifier made of one or more networks.
-
-    One genome is a single network with one output per class. Several genomes
-    are the C-NEAT / L-NEAT recognizer ensembles: one single-output network per
-    class, in class order, whose columns are stacked the way the library's
-    ensemble phenotypes stack them.
 
     Args:
         network_genomes: The classifier's network genomes, in class order.

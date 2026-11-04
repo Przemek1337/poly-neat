@@ -10,7 +10,6 @@ from gpu_sweep.algorithm_runners import (
     CellOutcome,
     build_cell_outcome,
     move_dataset_to_device,
-    phenotype_output_device_name,
     run_algorithm_on_dataset,
 )
 from gpu_sweep.dataset_catalog import TabularDataset
@@ -63,7 +62,6 @@ def test_build_cell_outcome_reports_first_last_and_the_whole_curve() -> None:
         runtime_seconds=1.5,
         metric_values={"accuracy": 0.8, "macro_f1": 0.7},
         per_class_f1_scores=[0.6, 0.8],
-        phenotype_output_device="cpu",
         named_genomes={},
         structure_notes={},
     )
@@ -81,7 +79,6 @@ def test_build_cell_outcome_tolerates_an_empty_history() -> None:
         runtime_seconds=0.0,
         metric_values={},
         per_class_f1_scores=[],
-        phenotype_output_device="cpu",
         named_genomes={},
         structure_notes={},
     )
@@ -98,16 +95,6 @@ def test_move_dataset_to_device_keeps_shapes_and_classes() -> None:
 
     assert moved.train_features.shape == dataset.train_features.shape
     assert moved.number_of_classes == dataset.number_of_classes
-
-
-def test_phenotype_output_device_name_reports_the_forward_pass_device() -> None:
-    class ConstantPhenotype:
-        def forward_pass(self, input_tensor: torch.Tensor) -> torch.Tensor:
-            return torch.zeros((input_tensor.shape[0], 2))
-
-    name = phenotype_output_device_name(ConstantPhenotype(), torch.zeros((3, 4)))
-
-    assert name == "cpu"
 
 
 def test_run_algorithm_on_dataset_rejects_an_unknown_algorithm() -> None:
@@ -127,7 +114,6 @@ def assert_outcome_is_well_formed(outcome: CellOutcome, expected_metrics: tuple[
     assert outcome.generations_completed >= 1
     assert len(outcome.generation_best_fitnesses) == outcome.generations_completed
     assert outcome.runtime_seconds >= 0.0
-    assert outcome.phenotype_output_device.startswith("cpu")
     assert outcome.named_genomes, "every runner must expose at least one genome to draw"
     for metric_name in expected_metrics:
         assert 0.0 <= outcome.metric_values[metric_name] <= 1.0

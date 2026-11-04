@@ -1,14 +1,4 @@
-"""Turning a finished results directory into aggregates, figures and statistics.
-
-This pass reads only files - the per-run JSON records the sweep stored - and
-writes only files. Nothing here re-runs an evolution, so ``--analyze`` can be
-pointed at a finished directory as often as needed: to change alpha, to check a
-mean by hand, or to redraw a figure. That separation is what makes the reported
-statistics auditable rather than merely asserted.
-
-Statistical procedure follows Derrac et al. (2011); see
-``gpu_sweep/statistical_tests.py`` for the formulas and their citations.
-"""
+"""Turning a finished results directory into aggregates, figures and statistics."""
 
 from __future__ import annotations
 
@@ -90,11 +80,6 @@ def algorithms_blocking_the_matrix(
     aggregate_records: list[dict[str, object]], metric_name: str
 ) -> list[str]:
     """Name the algorithms responsible for the most excluded datasets.
-
-    One algorithm that fails everywhere excludes *every* dataset, because the
-    completeness rule is per dataset. The resulting empty matrix looks like a
-    data famine when it is really one bad column, so the report names the
-    culprit instead of leaving the reader to work it out.
 
     Args:
         aggregate_records: Output of ``aggregate_run_records``.
@@ -260,8 +245,6 @@ def run_statistical_analysis(
             )
             continue
 
-        # Macro-F1 and accuracy are both higher-is-better, so rank 1 is the
-        # largest value.
         friedman_result = friedman_test(matrix.values, higher_is_better=True)
         write_friedman_report(
             matrix.dataset_keys,
@@ -312,10 +295,6 @@ def draw_convergence_figures(
 
     mean_curves_by_dataset: dict[str, dict[str, list[float]]] = {}
     for (dataset_key, algorithm_name), curves in sorted(curves_by_cell.items()):
-        # The plateau caption is appended by plot_cell_convergence itself, from
-        # the same describe_plateau call that labels the line. Do not build a
-        # second one here - that is how a figure ends up titled "plateau at 12"
-        # over a legend reading "still improving at 12".
         plot_cell_convergence(
             curves,
             convergence_directory / f"{dataset_key}__{algorithm_name}.png",
@@ -337,10 +316,6 @@ def analyze_results_directory(
     results_directory: Path, *, alpha: float = DEFAULT_ALPHA
 ) -> None:
     """Recompute every derived artifact from the stored run records.
-
-    Safe to call repeatedly: it reads ``runs/`` and overwrites everything it
-    produces, so changing alpha or fixing a figure never means re-running the
-    sweep.
 
     Args:
         results_directory: A sweep output directory holding a ``runs/`` folder.

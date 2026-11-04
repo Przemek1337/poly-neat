@@ -1,1 +1,1 @@
-"""Throwaway harness: every PolyNEAT algorithm against the paper's tabular datasets on GPU."""
+"""Benchmark of the PolyNEAT algorithms on 20 tabular medical datasets on GPU."""

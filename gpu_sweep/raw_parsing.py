@@ -1,10 +1,4 @@
-"""Fetching and parsing the raw dataset files the GPU sweep runs on.
-
-Self-contained on purpose: the sweep is a throwaway harness, so it carries its
-own copies of these primitives rather than importing anything from ``examples``.
-Formats covered are exactly the ones the paper's datasets ship in - delimited
-text, ARFF, and little-endian MATLAB 5 MAT-files.
-"""
+"""Fetching and parsing the raw dataset files the GPU sweep runs on."""
 
 from __future__ import annotations
 
@@ -64,9 +58,6 @@ def read_delimited_rows(
 ) -> list[list[str]]:
     """Read a plain-text table into a list of stripped string cells.
 
-    Blank lines are dropped before ``skip_header_rows`` is applied, so a file
-    with a trailing newline needs no special casing at the call site.
-
     Args:
         file_path: File to read; decoded as UTF-8 with replacement.
         delimiter: Column separator. ``None`` splits on runs of whitespace,
@@ -89,9 +80,6 @@ def read_delimited_rows(
 
 def read_arff_data_rows(file_path: Path, *, delimiter: str = ",") -> list[list[str]]:
     """Read the ``@data`` section of an ARFF file as string cells.
-
-    The attribute declarations are skipped rather than interpreted: every column
-    the catalog reads is numeric and the catalog states the layout itself.
 
     Args:
         file_path: ARFF file to read.
@@ -141,10 +129,6 @@ def rows_to_features_and_labels(
     missing_value_markers: tuple[str, ...] = MISSING_VALUE_MARKERS,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Turn string rows into a numeric feature matrix and a label index vector.
-
-    Label values are mapped explicitly rather than inferred, because the raw
-    files disagree about what a class looks like - ``M``/``B``, ``1``/``2``,
-    ``0``..``4`` - and sorting string labels would order ``"10"`` before ``"2"``.
 
     Args:
         rows: Rows of stripped cell strings.
@@ -206,12 +190,6 @@ def rows_to_features_and_labels(
 class FeatureScaling:
     """Column scaling fitted on the training rows only, applicable to any rows.
 
-    ``apply`` computes ``(features - offsets) / divisors`` and then sets every
-    column in ``constant_feature_indices`` to zero. A column that is constant
-    across the training rows carries no training signal, and dividing a
-    test-row deviation by a near-zero spread would blow it up; zeroing keeps
-    the network's input width unchanged while making the column inert.
-
     Attributes:
         method: One of :data:`FEATURE_SCALING_CHOICES`.
         offsets: ``[n_features]`` values subtracted from every column.
@@ -244,11 +222,6 @@ class FeatureScaling:
 
 def fit_feature_scaling(train_features: np.ndarray, feature_scaling: str) -> FeatureScaling:
     """Fit a column scaling on the training rows only.
-
-    ``"standardize"`` uses the training mean and population standard deviation;
-    ``"min_max"`` the training minimum and span; ``"none"`` is the identity.
-    Columns whose training values are all equal are reported in
-    ``constant_feature_indices`` and get a divisor of 1.
 
     Args:
         train_features: ``[n_train, n_features]`` float array - training rows only.
@@ -287,10 +260,6 @@ def fit_feature_scaling(train_features: np.ndarray, feature_scaling: str) -> Fea
 
 def min_max_normalize_columns(features: np.ndarray) -> np.ndarray:
     """Scale every column onto ``[0, 1]`` over all rows, leaving constant columns at zero.
-
-    Whole-matrix scaling, kept for one-off comparisons and for re-scoring the
-    networks of the first sweep. The catalog fits its scaling on the training
-    rows instead - see :func:`fit_feature_scaling`.
     """
     column_minima = features.min(axis=0, keepdims=True)
     column_maxima = features.max(axis=0, keepdims=True)
@@ -301,15 +270,7 @@ def min_max_normalize_columns(features: np.ndarray) -> np.ndarray:
 
 
 def standardize_columns(features: np.ndarray) -> np.ndarray:
-    """Zero-mean, unit-variance every column over the whole dataset.
-
-    This is the scaling the first sweep used, statistics taken over all rows
-    before the split - which lets the test rows leak into the scaling. It is
-    kept only to re-score that sweep's stored networks on the inputs they were
-    evolved against; the catalog now uses :func:`fit_feature_scaling` on the
-    training rows. Constant columns come out at zero: their spread is zero, and
-    the ``1e-6`` added to the standard deviation keeps the division finite.
-    """
+    """Zero-mean, unit-variance every column over the whole dataset."""
     column_means = features.mean(axis=0, keepdims=True)
     column_standard_deviations = features.std(axis=0, keepdims=True) + 1e-6
     return ((features - column_means) / column_standard_deviations).astype(np.float32)
@@ -317,9 +278,6 @@ def standardize_columns(features: np.ndarray) -> np.ndarray:
 
 def scale_feature_columns(features: np.ndarray, feature_scaling: str) -> np.ndarray:
     """Apply the caller's chosen column scaling, computed over all rows.
-
-    Whole-matrix scaling, as in the first sweep; see :func:`standardize_columns`
-    for why the catalog no longer uses it.
 
     Args:
         features: ``[n_samples, n_features]`` float array.
@@ -360,13 +318,7 @@ _MATLAB_NUMPY_DTYPE_BY_TYPE_CODE = {
 
 
 def _read_matlab_element(buffer: bytes, offset: int) -> tuple[int, bytes, int]:
-    """Read one MAT-file data element as ``(type_code, payload, next_offset)``.
-
-    Handles both tag forms. The small-data form packs the byte count into the
-    high half of the first word and always spans exactly 8 bytes; the regular
-    form pads its payload up to an 8-byte boundary - except for compressed
-    elements, which are written without padding.
-    """
+    """Read one MAT-file data element as ``(type_code, payload, next_offset)``."""
     first_word = struct.unpack_from("<I", buffer, offset)[0]
     small_form_byte_count = first_word >> 16
     if small_form_byte_count:
@@ -384,12 +336,6 @@ def _read_matlab_element(buffer: bytes, offset: int) -> tuple[int, bytes, int]:
 
 def read_matlab_v5_arrays(file_path: Path) -> dict[str, np.ndarray]:
     """Read the numeric arrays out of a little-endian MATLAB 5 MAT-file.
-
-    Written by hand rather than delegated to ``scipy.io.loadmat`` so the three
-    microarray files do not drag scipy into the dependency set. Scope is exactly
-    what those files contain: top-level real numeric matrices, optionally
-    zlib-compressed. Cell arrays, structs, complex values and MAT-file v7.3
-    (HDF5) are out of scope and are skipped.
 
     Args:
         file_path: ``.mat`` file to read.
