@@ -161,9 +161,20 @@ def _artifacts_directory_for_seed(
 
 
 def _summarize_runs(run_records: list[dict]) -> dict[str, dict[str, float]]:
-    """Mean and population standard deviation for every recorded quantity."""
+    """Mean and population standard deviation for every quantity all runs share.
+
+    A metric reported by only some runs cannot be averaged across the seeds:
+    protocols that put the search seed in the name (``track_a_seed101_test_auroc``)
+    or drop a failed retraining seed produce such keys. They stay in the per-run
+    records and are left out of the summary.
+    """
     summary: dict[str, dict[str, float]] = {}
-    for metric_name in run_records[0]["metric_values"]:
+    shared_metric_names = [
+        metric_name
+        for metric_name in run_records[0]["metric_values"]
+        if all(metric_name in run["metric_values"] for run in run_records)
+    ]
+    for metric_name in shared_metric_names:
         values = [run["metric_values"][metric_name] for run in run_records]
         summary[metric_name] = {
             "mean": statistics.fmean(values),
